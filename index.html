@@ -126,7 +126,19 @@ show(v,note=''){if(!Number.isFinite(v))throw Error('Undefined result');this.x=v;
 finish(v){let t=this.tokens.concat(v);while(t.includes('(')){let j=t.lastIndexOf('(');let r=this.evaluate(t.slice(j+1));t.splice(j);t.push(r);}return this.evaluate(t);}
 takeOperand(){if(this.tokens.length){let v=this.finish(this.value());this.tokens=[];this.repeat=null;return{store:true,v};}return{store:this.entry!==''||this.storable,v:this.value()};}
 // Thousands separators for typed entries and DISP-all values (1000000 → 1,000,000); ./, swaps the two separators.
-group(s){let m=/^(-?)(\d*)(\.?\d*)(e.*)?$/.exec(s);if(!m)return s;let [,sign,int,frac,exp='']=m,[g,d]=this.comma?['.',',']:[',','.'];return sign+int.replace(/\B(?=(\d{3})+(?!\d))/g,g)+frac.replace('.',d)+exp.replace('e','E');}
+group(s){
+ const [mantissa,exponent]=s.split('e');
+ const [whole,fraction]=mantissa.split('.');
+ const negative=whole.startsWith('-');
+ const digits=negative?whole.slice(1):whole;
+ // Group only the raw integer digits, keeping typed decimal zeroes and exponents intact.
+ const first=digits.length%3||3;
+ let text=(negative?'-':'')+digits.slice(0,first);
+ for(let i=first;i<digits.length;i+=3)text+=(this.comma?'.':',')+digits.slice(i,i+3);
+ if(fraction!==undefined)text+=(this.comma?',':'.')+fraction;
+ if(exponent!==undefined)text+='E'+exponent;
+ return text;
+}
 format(){if(this.off)return '';if(this.error)return 'Error';if(this.entry!=='')return this.group(this.entry);let x=this.x;if(Math.abs(x)>=1e12||(x!==0&&Math.abs(x)<10**-9))return x.toExponential(7);if(this.dec===null)return this.group(Number(x.toPrecision(12)).toString());x=roundDec(x,this.dec)||0;return x.toLocaleString(this.comma?'de-DE':'en-US',{minimumFractionDigits:this.dec,maximumFractionDigits:this.dec});}
 press(id){if(this.off&&id!==35)return;let key=keys[id];if(!key)return;if(id===20||id===25){this.shift=this.shift===(id===20?'blue':'orange')?'':(id===20?'blue':'orange');return;}
 let fn=key[this.shift==='orange'?1:this.shift==='blue'?2:0];let label=(this.shift?this.shift+' → ':'')+fn;this.shift='';this.history.push(label);this.history=this.history.slice(-100);
@@ -224,19 +236,44 @@ function student(t,df){let p=.5*beta(df/(df+t*t),df/2,.5);return t<0?p:1-p;}
 const calc=new Calculator();
 const $=s=>document.querySelector(s);
 // State saved before stateVersion 2 still carries the old factory defaults (12 P/YR, 2 decimals); move those once to the class setup.
-try{let saved=JSON.parse(localStorage.getItem('fin300-hp-v1'));if(saved&&saved.r&&typeof saved.r.PYR==='number'){if(saved.stateVersion!==2){if(saved.r.PYR===12)saved.r.PYR=1;if(saved.dec===2)saved.dec=4;saved.stateVersion=2;}Object.assign(calc,saved);calc.error='';calc.off=false;}}catch{}
-// Keys fire on touchstart (no 300 ms delay, no double-tap zoom, no callout). preventDefault on the
-// touch cancels the synthesized mouse/click events, so each tap presses exactly once. Mouse presses
-// fire on mousedown; keyboard/assistive activation arrives as a lone click.
-let lastTouch=-1e9;
+try{
+ const saved=JSON.parse(localStorage.getItem('fin300-hp-v1'));
+ if(saved&&saved.r&&typeof saved.r.PYR==='number'){
+  if(saved.stateVersion!==2){
+   if(saved.r.PYR===12)saved.r.PYR=1;
+   if(saved.dec===2)saved.dec=4;
+   saved.stateVersion=2;
+  }
+  Object.assign(calc,saved);
+  calc.error='';
+  calc.off=false;
+  // A saved partial entry uses raw digits and one decimal point. A malformed
+  // amount is ambiguous; let the user enter it again and keep their registers.
+  const rawNumber=/^-?\d+(?:\.\d*)?(?:e[+-]?\d*)?$/;
+  if(calc.entry!==''&&(typeof calc.entry!=='string'||!rawNumber.test(calc.entry)||!Number.isFinite(calc.value()))){
+   calc.show(0,'Re-enter amount');
+  }
+ }
+}catch{}
+// Mobile WebKit can coalesce clicks during rapid taps. Count each physical press
+// on pointerdown and reserve click for keyboard and assistive activation.
 function bindKey(button,i){
- let skipClickUntil=0;
+ let pointerPressed=false;
  const release=()=>button.classList.remove('pressed');
- button.addEventListener('touchstart',e=>{lastTouch=performance.now();if(e.cancelable)e.preventDefault();else skipClickUntil=lastTouch+5000;button.classList.add('pressed');press(i);},{passive:false});
- button.addEventListener('touchend',()=>setTimeout(release,60));
- button.addEventListener('touchcancel',release);
- button.addEventListener('mousedown',e=>{if(e.button!==0||performance.now()-lastTouch<1000)return;skipClickUntil=performance.now()+5000;press(i);});
- button.addEventListener('click',()=>{if(performance.now()<skipClickUntil){skipClickUntil=0;return;}press(i);});
+ button.addEventListener('pointerdown',event=>{
+  if(!event.isPrimary||event.button!==0)return;
+  event.preventDefault();
+  pointerPressed=true;
+  button.classList.add('pressed');
+  press(i);
+ });
+ button.addEventListener('pointerup',release);
+ button.addEventListener('pointerleave',release);
+ button.addEventListener('pointercancel',()=>{pointerPressed=false;release();});
+ button.addEventListener('click',event=>{
+  if(!event.pointerType&&(!pointerPressed||event.detail===0))press(i);
+  pointerPressed=false;
+ });
 }
 keys.forEach((k,i)=>{let wrap=document.createElement('div');wrap.className='key-wrap';let row=Math.floor(i/5),col=i%5;wrap.style.setProperty('--lr',row<4?row+1:row-3);wrap.style.setProperty('--lc',row<4?col+1:col+7);let top=document.createElement('div');top.className='blue-label';top.textContent=k[2];let button=document.createElement('button');button.type='button';button.className='key'+(/^\d$/.test(k[0])?' digit':'')+(i===20?' shift-blue':i===25?' shift-orange':i===38?' equal':'');button.dataset.key=i;button.setAttribute('aria-label',i===20?'Blue shift':i===25?'Orange shift':k[0]);button.title=[k[0],k[1]&&'Orange: '+k[1],k[2]&&'Blue: '+k[2]].filter(Boolean).join(' · ');let p=document.createElement('span');p.className='primary';p.textContent=i===20?'↰':i===25?'↱':k[0];let s=document.createElement('span');s.className='secondary';s.textContent=k[1];button.append(p,s);wrap.append(top,button);$('#keypad').append(wrap);bindKey(button,i);});
 // The screen is only the calculator: no pinch zoom, rubber-band scrolling or long-press menus.
@@ -260,7 +297,27 @@ function render(){
  document.querySelectorAll('.key').forEach(b=>b.classList.toggle('active',(b.dataset.key==='20'&&calc.shift==='blue')||(b.dataset.key==='25'&&calc.shift==='orange')));
  try{localStorage.setItem('fin300-hp-v1',JSON.stringify(calc));}catch{}
 }
-document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;let k=({'Enter':'=','*':'×','/':'÷','-':'−','Backspace':'⌫','Escape':'C','[':'orange',']':'blue'}[e.key]??e.key);let i=keys.findIndex(x=>x[0]===k);if(i>=0){e.preventDefault();press(i);let b=document.querySelector(`[data-key="${i}"]`);b.classList.add('pressed');setTimeout(()=>b.classList.remove('pressed'),100);}});
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey)return;
+ let k=({'Enter':'=','*':'×','/':'÷','-':'−','Backspace':'⌫','Escape':'C','[':'orange',']':'blue'}[e.key]??e.key);
+ if(k==='.'||k===','){
+  // The numeric keypad's decimal key follows the calculator's selected format.
+  // On the main keyboard, allow an explicitly typed thousands separator.
+  const grouping=calc.comma?'.':',';
+  if(!calc.shift&&!calc.prefix&&k===grouping&&e.code!=='NumpadDecimal'){
+   e.preventDefault();
+   return;
+  }
+  k='.';
+ }
+ const i=keys.findIndex(x=>x[0]===k);
+ if(i<0)return;
+ e.preventDefault();
+ press(i);
+ const button=document.querySelector(`[data-key="${i}"]`);
+ button.classList.add('pressed');
+ setTimeout(()=>button.classList.remove('pressed'),100);
+});
 render();
 
 // PWA glue: inlined by build.mjs into site/index.html only (not the standalone HTML file).
